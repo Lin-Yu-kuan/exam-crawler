@@ -218,15 +218,17 @@ def test_size_limit_aborts_download(tmp_path, store, sample_pdf) -> None:
 
 
 def test_content_length_mismatch_fails(tmp_path, store, sample_pdf) -> None:
-    response = httpx.Response(
-        200,
-        stream=ChunkStream([sample_pdf]),
-        headers={
-            "content-type": "application/pdf",
-            "content-length": str(len(sample_pdf) + 100),
-        },
-    )
-    server = Server([response])
+    def mismatch() -> httpx.Response:
+        return httpx.Response(
+            200,
+            stream=ChunkStream([sample_pdf]),
+            headers={
+                "content-type": "application/pdf",
+                "content-length": str(len(sample_pdf) + 100),
+            },
+        )
+
+    server = Server([mismatch(), mismatch(), mismatch()])
     downloader = make_downloader(tmp_path, store, server)
 
     result = downloader.download(make_target())
@@ -677,3 +679,143 @@ def test_share_existing_fast_path_with_source_result(
     assert row.status is AttachmentStatus.COMPLETED
     assert row.path == "A/115_試題.pdf"
     assert row.dedupe_of == "primary-q1"
+
+
+def test_shared_client_reused_and_has_user_agent(tmp_path, store) -> None:
+    """未注入 client_factory 時應建立共用連線池並帶上 User-Agent。"""
+    from app.crawler.moex_client import USER_AGENT
+
+    downloader = Downloader(root=tmp_path / "downloads", store=store)
+    try:
+        assert downloader._shared_client is not None
+        assert downloader._shared_client.headers.get("user-agent") == USER_AGENT
+        with downloader._client_context() as c1:
+            with downloader._client_context() as c2:
+                assert c1 is c2
+    finally:
+        downloader.close()
+
+
+def test_redirect_within_allowed_hosts_succeeds_and_blocks_external(
+    tmp_path, store, sample_pdf
+) -> None:
+    """允許網域內的 302 轉址應跟隨成功；轉往外部網域應立即拒絕。"""
+    redirect_ok = httpx.Response(
+        302,
+        headers={"location": "https://www.moex.gov.tw/exam/file.pdf"},
+    )
+    server = Server([redirect_ok, pdf_response(sample_pdf)])
+    downloader = make_downloader(tmp_path, store, server)
+
+    result = downloader.download(make_target("redir-ok", "科目/轉址成功.pdf"))
+    assert result.status is AttachmentStatus.COMPLETED
+    assert len(server.requests) == 2
+
+    redirect_evil = httpx.Response(
+        302,
+        headers={"location": "https://evil.example.com/payload.pdf"},
+    )
+    server2 = Server([redirect_evil])
+    downloader2 = make_downloader(tmp_path, store, server2)
+    blocked = downloader2.download(make_target("redir-bad", "科目/轉址拒絕.pdf"))
+    assert blocked.status is AttachmentStatus.FAILED
+    assert blocked.error_code == "blocked-host"
+
+
+def test_length_mismatch_retries_and_succeeds(tmp_path, store, sample_pdf) -> None:
+    """傳輸長度不符（中途斷線）應自動重試，後續成功即完成。"""
+    short_resp = httpx.Response(
+        200,
+        stream=ChunkStream([sample_pdf[:500]]),
+        headers={
+            "content-type": "application/pdf",
+            "content-length": str(len(sample_pdf)),
+        },
+    )
+    server = Server([short_resp, pdf_response(sample_pdf)])
+    downloader = make_downloader(tmp_path, store, server, max_attempts=3)
+
+    result = downloader.download(make_target("retry-len", "科目/重試成功.pdf"))
+
+    assert result.status is AttachmentStatus.COMPLETED
+    assert len(server.requests) == 2
+
+
+def test_429_triggers_rate_limiter_cooldown_and_retries(tmp_path, store, sample_pdf) -> None:
+    """收到 429 Retry-After 時應通知 RateLimiter 全域冷卻並重試成功。"""
+    from app.crawler.rate_limiter import RateLimitConfig, RateLimiter
+
+    cooldown_calls: list[float] = []
+
+    class RecordingLimiter(RateLimiter):
+        def apply_retry_after(self, seconds: float) -> None:
+            cooldown_calls.append(seconds)
+            super().apply_retry_after(seconds)
+
+    now = [0.0]
+    limiter = RecordingLimiter(
+        RateLimitConfig(max_in_flight=2, min_interval=0.0, max_interval=0.0),
+        clock=lambda: now[0],
+        sleep=lambda s: now.__setitem__(0, now[0] + s),
+    )
+    rate_limited = httpx.Response(429, headers={"retry-after": "5"})
+    server = Server([rate_limited, pdf_response(sample_pdf)])
+    downloader = make_downloader(
+        tmp_path, store, server, rate_limiter=limiter, max_attempts=3
+    )
+
+    result = downloader.download(make_target("retry-429", "科目/限流重試.pdf"))
+
+    assert result.status is AttachmentStatus.COMPLETED
+    assert cooldown_calls == [5.0]
+    assert len(server.requests) == 2
+
+
+def test_shared_pdf_cache_hits_across_roots_and_evicts_lru(
+    tmp_path, sample_pdf, other_pdf
+) -> None:
+    """雲端共用快取應跨根目錄命中、免發網路請求，並在超過上限時執行 LRU 清理。"""
+    import time
+    from app.engine.downloader import SharedPdfCache
+
+    cache_dir = tmp_path / "shared_cache"
+    cache = SharedPdfCache(cache_dir, max_bytes=len(sample_pdf) + len(other_pdf) - 1)
+
+    store1 = ManifestStore(tmp_path / "run1" / "manifest.db")
+    server1 = Server([pdf_response(sample_pdf)])
+    dl1 = Downloader(
+        root=tmp_path / "run1" / "downloads",
+        store=store1,
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(server1.handler)),
+        shared_cache=cache,
+    )
+    res1 = dl1.download(make_target("a1", "科目/試題1.pdf"))
+    assert res1.status is AttachmentStatus.COMPLETED
+    assert len(server1.requests) == 1
+
+    # 第二個完全獨立的任務根目錄與 ManifestStore 應直接命中快取，0 次 HTTP 請求
+    store2 = ManifestStore(tmp_path / "run2" / "manifest.db")
+    server2 = Server([])
+    dl2 = Downloader(
+        root=tmp_path / "run2" / "downloads",
+        store=store2,
+        client_factory=lambda: httpx.Client(transport=httpx.MockTransport(server2.handler)),
+        shared_cache=cache,
+    )
+    res2 = dl2.download(make_target("a1", "科目/試題1.pdf"))
+    assert res2.status is AttachmentStatus.COMPLETED
+    assert len(server2.requests) == 0
+    assert (tmp_path / "run2" / "downloads" / "科目" / "試題1.pdf").read_bytes() == sample_pdf
+
+    # 放入超過 max_bytes 的另一份檔案時，舊檔案應被 LRU 淘汰
+    time.sleep(0.02)
+    other_file = tmp_path / "other.pdf"
+    other_file.write_bytes(other_pdf)
+    cache.put(
+        "https://wwwq.moex.gov.tw/exam/other.pdf",
+        other_file,
+        sha256=hashlib.sha256(other_pdf).hexdigest(),
+        size_bytes=len(other_pdf),
+        question_type=QuestionType.UNKNOWN,
+    )
+    assert cache.try_materialize(URL, tmp_path / "miss.pdf") is None

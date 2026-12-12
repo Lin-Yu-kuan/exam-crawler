@@ -26,7 +26,7 @@ import streamlit as st
 
 from app.crawler.moex_client import MoexClient
 from app.crawler.rate_limiter import RateLimitConfig, RateLimiter
-from app.engine.downloader import Downloader
+from app.engine.downloader import Downloader, SharedPdfCache
 from app.engine.filter import COMMON_SUBJECT_PRESETS
 from app.engine.path_builder import DEFAULT_TEMPLATES, PathMode
 from app.engine.query_service import QueryService
@@ -192,7 +192,18 @@ MODE_LABELS = {
 @st.cache_resource(show_spinner=False)
 def shared_limiter(max_in_flight: int) -> RateLimiter:
     """全站共用限速器；Streamlit 重跑時沿用同一個實例。"""
-    return RateLimiter(RateLimitConfig(max_in_flight=max_in_flight))
+    return RateLimiter(RateLimitConfig(max_in_flight=max_in_flight, adaptive=True))
+
+
+@st.cache_resource(show_spinner=False)
+def shared_cloud_pdf_cache() -> SharedPdfCache:
+    """雲端模式跨任務共用 PDF 快取池（LRU 512MB 上限）。"""
+    return SharedPdfCache(Path(tempfile.gettempdir()) / "moex_cloud_shared" / "pdf_cache")
+
+
+def cloud_query_db_path() -> Path:
+    """雲端模式跨任務共用查詢快照資料庫。"""
+    return Path(tempfile.gettempdir()) / "moex_cloud_shared" / "query_cache.db"
 
 
 def build_controller(
@@ -206,8 +217,16 @@ def build_controller(
     """組裝 engine 服務；僅在設定變更或首次載入時呼叫。"""
     limiter = shared_limiter(workers)
     store = ManifestStore(db_path)
-    query_service = QueryService(MoexClient(rate_limiter=limiter), store)
-    downloader = Downloader(root=root, store=store, rate_limiter=limiter)
+    if is_cloud_env():
+        query_store = ManifestStore(cloud_query_db_path())
+        pdf_cache: SharedPdfCache | None = shared_cloud_pdf_cache()
+    else:
+        query_store = store
+        pdf_cache = None
+    query_service = QueryService(MoexClient(rate_limiter=limiter), query_store)
+    downloader = Downloader(
+        root=root, store=store, rate_limiter=limiter, shared_cache=pdf_cache
+    )
     task_service = TaskService(
         store=store,
         downloader=downloader,
@@ -706,6 +725,130 @@ def _reset_candidate_widgets() -> None:
         st.session_state.pop(f"table-editor-{dimension}", None)
 
 
+def _get_or_build_task_zip(
+    actual_root: str, controller: AppController, state
+) -> tuple[bytes | None, int]:
+    """依任務狀態快取 ZIP，避免頁面 rerun 時重複讀檔打包。"""
+    cache_key = (
+        actual_root,
+        getattr(state, "task_id", None),
+        getattr(state, "attempt", 1),
+        getattr(state, "done", 0),
+    )
+    cache = st.session_state.get("task_zip_cache") if hasattr(st, "session_state") else None
+    if isinstance(cache, tuple) and len(cache) == 2 and cache[0] == cache_key:
+        return cache[1]
+    result = _create_zip_from_paths(actual_root, controller.export_paths())
+    if hasattr(st, "session_state"):
+        st.session_state["task_zip_cache"] = (cache_key, result)
+    return result
+
+
+def _render_task_status(controller: AppController, root: str) -> None:
+    """渲染任務進度、按鈕、ZIP 下載與失敗明細。"""
+    state = controller.progress()
+    if state is None:
+        return
+
+    units_total = getattr(state, "units_total", 0)
+    units_done = getattr(state, "units_done", 0)
+
+    if units_total > 0:
+        ratio = min(1.0, units_done / max(1, units_total))
+        st.progress(
+            ratio,
+            text=f"已加載 {units_done}／{units_total} 份不重複試卷（涵蓋 {state.done} 個類科附件）",
+        )
+    else:
+        total = max(1, state.total)
+        st.progress(min(1.0, state.done / total), text=f"已處理 {state.done}／{state.total} 份")
+    message = f"{state.status.value}｜{state.message}"
+    if state.failed:
+        st.warning(message)
+    elif state.status is TaskStatus.COMPLETED:
+        st.success(message)
+    else:
+        st.info(message)
+    cols = st.columns(3)
+    if cols[0].button("取消下載", disabled=not state.status.is_active):
+        controller.cancel()
+        st.rerun()
+    if cols[1].button(
+        "重試未完成",
+        disabled=state.status.is_active or state.status is TaskStatus.COMPLETED,
+    ):
+        controller.retry()
+        st.rerun()
+    new_downloads = max(0, state.completed - getattr(state, "group_shared", 0) - state.deduped)
+    cols[2].caption(
+        f"新下載 {new_downloads}／同卷共用 {state.group_shared}／內容共用 {state.deduped}"
+        f"／略過 {max(0, state.skipped - state.relocated)}／搬移 {state.relocated}"
+        f"／失敗 {state.failed}／取消 {state.cancelled}"
+    )
+
+    # 任務完成或部分完成時，提供整包打包下載（雲端必備，本機亦可方便打包）
+    actual_root = str(controller._root) if hasattr(controller, "_root") else root
+    if state.status in (TaskStatus.COMPLETED, TaskStatus.PARTIAL):
+        try:
+            zip_bytes, file_count = _get_or_build_task_zip(actual_root, controller, state)
+        except (OSError, ValueError, TaskServiceError) as exc:
+            st.error(f"無法匯出本次任務題庫包：{exc}")
+            zip_bytes, file_count = None, 0
+        if zip_bytes:
+            st.caption(f"本次任務打包 {file_count} 個檔案；包含已存在及共用的檔案。")
+            st.download_button(
+                label="📦 下載本次任務題庫包 (ZIP 壓縮檔)",
+                data=zip_bytes,
+                file_name=zip_file_name(actual_root, state.task_id),
+                mime="application/zip",
+                type="primary",
+                width="stretch",
+                key=f"download-zip-{state.task_id}-{state.attempt}",
+            )
+
+    state_failures = getattr(state, "failures", ())
+    if state_failures:
+        # 建立 asset_id -> (record, asset) 快速查找表
+        asset_map = {}
+        if controller.snapshot is not None:
+            for rec in controller.snapshot.records:
+                for a in rec.assets:
+                    asset_map[a.asset_id] = (rec, a)
+
+        with st.expander(f"⚠️ 部分附件加載失敗（{len(state_failures)} 項，點此展開官方直連下載）"):
+            st.caption("考選部伺服器偶有連線逾時，您可以點擊「重試未完成」，或直接點選下方官方原始連結手動開啟：")
+            for asset_id, code, message in state_failures[:30]:
+                info = asset_map.get(asset_id)
+                if info:
+                    rec, asset = info
+                    role_text = "試題" if asset.role is AssetRole.QUESTION else "答案"
+                    st.markdown(
+                        f"- **{rec.year}年 {rec.exam_name}｜{rec.category}｜{rec.subject}（{role_text}）**  \n"
+                        f"  狀態：`{code}` - {message}  \n"
+                        f"  👉 [🔗 點此以瀏覽器開啟官方原始{role_text}檔]({asset.url})"
+                    )
+                else:
+                    st.text(f"{asset_id}｜{code}｜{message}")
+    state_unsupported = getattr(state, "unsupported", ())
+    if state_unsupported:
+        with st.expander(f"不支援的附件（{len(state_unsupported)}）"):
+            for asset_id, reason in state_unsupported[:20]:
+                st.text(f"{asset_id}｜{reason}")
+    with st.expander("任務詳細資訊與事件紀錄"):
+        st.caption(f"任務 {getattr(state, 'task_id', '')}｜第 {getattr(state, 'attempt', 1)} 次嘗試")
+        for event in getattr(state, "events", ())[-30:]:
+            st.text(f"{event.at}｜{event.kind}｜{event.message}")
+
+
+@st.fragment(run_every=1.0)
+def _render_task_status_live(controller: AppController, root: str) -> None:
+    """局部定時刷新任務進度，避免整頁 rerun 重繪候選表格。"""
+    state = controller.progress()
+    _render_task_status(controller, root)
+    if state is not None and not state.status.is_active:
+        st.rerun()
+
+
 def _render_task(controller: AppController, auto_refresh: bool, root: str = DEFAULT_ROOT) -> None:
     if controller.snapshot is not None and controller.state is not None:
         stats = controller.stats()
@@ -795,98 +938,10 @@ def _render_task(controller: AppController, auto_refresh: bool, root: str = DEFA
     if state is None:
         return
 
-    units_total = getattr(state, "units_total", 0)
-    units_done = getattr(state, "units_done", 0)
-
-    if units_total > 0:
-        ratio = min(1.0, units_done / max(1, units_total))
-        st.progress(
-            ratio,
-            text=f"已加載 {units_done}／{units_total} 份不重複試卷（涵蓋 {state.done} 個類科附件）",
-        )
-    else:
-        total = max(1, state.total)
-        st.progress(min(1.0, state.done / total), text=f"已處理 {state.done}／{state.total} 份")
-    message = f"{state.status.value}｜{state.message}"
-    if state.failed:
-        st.warning(message)
-    elif state.status is TaskStatus.COMPLETED:
-        st.success(message)
-    else:
-        st.info(message)
-    cols = st.columns(3)
-    if cols[0].button("取消下載", disabled=not state.status.is_active):
-        controller.cancel()
-        st.rerun()
-    if cols[1].button(
-        "重試未完成",
-        disabled=state.status.is_active or state.status is TaskStatus.COMPLETED,
-    ):
-        controller.retry()
-        st.rerun()
-    new_downloads = max(0, state.completed - getattr(state, "group_shared", 0) - state.deduped)
-    cols[2].caption(
-        f"新下載 {new_downloads}／同卷共用 {state.group_shared}／內容共用 {state.deduped}"
-        f"／略過 {max(0, state.skipped - state.relocated)}／搬移 {state.relocated}"
-        f"／失敗 {state.failed}／取消 {state.cancelled}"
-    )
-
-    # 任務完成或部分完成時，提供整包打包下載（雲端必備，本機亦可方便打包）
-    actual_root = str(controller._root) if hasattr(controller, "_root") else root
-    if state.status in (TaskStatus.COMPLETED, TaskStatus.PARTIAL):
-        try:
-            zip_bytes, file_count = _create_zip_from_paths(actual_root, controller.export_paths())
-        except (OSError, ValueError, TaskServiceError) as exc:
-            st.error(f"無法匯出本次任務題庫包：{exc}")
-            zip_bytes, file_count = None, 0
-        if zip_bytes:
-            st.caption(f"本次任務打包 {file_count} 個檔案；包含已存在及共用的檔案。")
-            st.download_button(
-                label="📦 下載本次任務題庫包 (ZIP 壓縮檔)",
-                data=zip_bytes,
-                file_name=zip_file_name(actual_root, state.task_id),
-                mime="application/zip",
-                type="primary",
-                width="stretch",
-                key=f"download-zip-{state.task_id}-{state.attempt}",
-            )
-
-    state_failures = getattr(state, "failures", ())
-    if state_failures:
-        # 建立 asset_id -> (record, asset) 快速查找表
-        asset_map = {}
-        if controller.snapshot is not None:
-            for rec in controller.snapshot.records:
-                for a in rec.assets:
-                    asset_map[a.asset_id] = (rec, a)
-
-        with st.expander(f"⚠️ 部分附件加載失敗（{len(state_failures)} 項，點此展開官方直連下載）"):
-            st.caption("考選部伺服器偶有連線逾時，您可以點擊「重試未完成」，或直接點選下方官方原始連結手動開啟：")
-            for asset_id, code, message in state_failures[:30]:
-                info = asset_map.get(asset_id)
-                if info:
-                    rec, asset = info
-                    role_text = "試題" if asset.role is AssetRole.QUESTION else "答案"
-                    st.markdown(
-                        f"- **{rec.year}年 {rec.exam_name}｜{rec.category}｜{rec.subject}（{role_text}）**  \n"
-                        f"  狀態：`{code}` - {message}  \n"
-                        f"  👉 [🔗 點此以瀏覽器開啟官方原始{role_text}檔]({asset.url})"
-                    )
-                else:
-                    st.text(f"{asset_id}｜{code}｜{message}")
-    state_unsupported = getattr(state, "unsupported", ())
-    if state_unsupported:
-        with st.expander(f"不支援的附件（{len(state_unsupported)}）"):
-            for asset_id, reason in state_unsupported[:20]:
-                st.text(f"{asset_id}｜{reason}")
-    with st.expander("任務詳細資訊與事件紀錄"):
-        st.caption(f"任務 {getattr(state, 'task_id', '')}｜第 {getattr(state, 'attempt', 1)} 次嘗試")
-        for event in getattr(state, "events", ())[-30:]:
-            st.text(f"{event.at}｜{event.kind}｜{event.message}")
-
     if state.status.is_active and auto_refresh:
-        time.sleep(1.0)
-        st.rerun()
+        _render_task_status_live(controller, root)
+    else:
+        _render_task_status(controller, root)
 
 
 
@@ -973,7 +1028,7 @@ def _create_zip_from_paths(root: str, relative_paths: tuple[str, ...]) -> tuple[
     created_dirs: set[str] = set()
     archive_names: set[str] = set()
 
-    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
         for p in sorted(pdf_files):
             raw_rel_path = p.relative_to(root_path).as_posix()
             rel_path = _sanitize_zip_rel_path(raw_rel_path, max_bytes=180)
@@ -1001,7 +1056,7 @@ def _create_zip_from_paths(root: str, relative_paths: tuple[str, ...]) -> tuple[
             zinfo = zipfile.ZipInfo(filename=rel_path, date_time=mtime)
             zinfo.create_system = 0
             zinfo.external_attr = 0x20  # FILE_ATTRIBUTE_ARCHIVE
-            zinfo.compress_type = zipfile.ZIP_DEFLATED
+            zinfo.compress_type = zipfile.ZIP_STORED
             zinfo.flag_bits |= 0x800
             zf.writestr(zinfo, file_bytes)
 

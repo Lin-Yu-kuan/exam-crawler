@@ -32,6 +32,9 @@ class RateLimitConfig:
     max_interval: float = 1.5
     backoff_base: float = 1.0
     backoff_cap: float = 30.0
+    adaptive: bool = False
+    min_adaptive_interval: float = 0.15
+    max_adaptive_interval: float = 2.5
 
     def __post_init__(self) -> None:
         if not MIN_IN_FLIGHT <= self.max_in_flight <= MAX_IN_FLIGHT:
@@ -40,6 +43,11 @@ class RateLimitConfig:
             )
         if self.min_interval < 0 or self.max_interval < self.min_interval:
             raise ValueError("啟動間隔設定不合法")
+        if (
+            self.min_adaptive_interval < 0
+            or self.max_adaptive_interval < self.min_adaptive_interval
+        ):
+            raise ValueError("自適應間隔設定不合法")
 
 
 class RateLimiter:
@@ -67,6 +75,8 @@ class RateLimiter:
         self._cooldown_until = 0.0
         self._starts: list[float] = []
         self._peak_in_flight = 0
+        self._interval_scale = 1.0
+        self._success_streak = 0
 
     # --- 對外查詢狀態（測試與診斷用） ---------------------------------
     @property
@@ -84,9 +94,27 @@ class RateLimiter:
         with self._cond:
             return tuple(self._starts)
 
+    @property
+    def current_interval_bounds(self) -> tuple[float, float]:
+        with self._cond:
+            return self._scaled_bounds_locked()
+
+    def _scaled_bounds_locked(self) -> tuple[float, float]:
+        if not self.config.adaptive:
+            return self.config.min_interval, self.config.max_interval
+        low = min(
+            self.config.max_adaptive_interval,
+            max(self.config.min_adaptive_interval, self.config.min_interval * self._interval_scale),
+        )
+        high = min(
+            self.config.max_adaptive_interval,
+            max(low, self.config.max_interval * self._interval_scale),
+        )
+        return low, high
+
     # --- 主要行為 -----------------------------------------------------
     def _next_interval(self) -> float:
-        low, high = self.config.min_interval, self.config.max_interval
+        low, high = self._scaled_bounds_locked()
         return low + (high - low) * self._rng.random()
 
     @contextmanager
@@ -117,12 +145,48 @@ class RateLimiter:
                 self._in_flight -= 1
                 self._cond.notify_all()
 
+    def record_success(self) -> None:
+        """請求成功：在自適應模式下累積連勝後逐步縮短間隔。"""
+        if not self.config.adaptive:
+            return
+        with self._cond:
+            self._success_streak += 1
+            if self._success_streak >= 3:
+                self._success_streak = 0
+                min_scale = (
+                    self.config.min_adaptive_interval / self.config.min_interval
+                    if self.config.min_interval > 0
+                    else 0.2
+                )
+                self._interval_scale = max(min_scale, self._interval_scale * 0.85)
+
+    def record_throttle(self) -> None:
+        """遇到限流或傳輸逾時：在自適應模式下立即拉長間隔降速。"""
+        if not self.config.adaptive:
+            return
+        with self._cond:
+            self._success_streak = 0
+            max_scale = (
+                self.config.max_adaptive_interval / self.config.max_interval
+                if self.config.max_interval > 0
+                else 3.0
+            )
+            self._interval_scale = min(max_scale, max(1.0, self._interval_scale) * 1.8)
+
     def apply_retry_after(self, seconds: float) -> None:
         """收到 429／503 的 Retry-After：所有 worker 一起暫停。"""
         if seconds <= 0:
             return
         with self._cond:
             self._cooldown_until = max(self._cooldown_until, self._clock() + seconds)
+            if self.config.adaptive:
+                self._success_streak = 0
+                max_scale = (
+                    self.config.max_adaptive_interval / self.config.max_interval
+                    if self.config.max_interval > 0
+                    else 3.0
+                )
+                self._interval_scale = min(max_scale, max(1.0, self._interval_scale) * 1.8)
             self._cond.notify_all()
 
     def backoff_delay(self, attempt: int) -> float:

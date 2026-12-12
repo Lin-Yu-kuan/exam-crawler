@@ -111,3 +111,29 @@ def test_wait_backoff_reports_delay() -> None:
     delay = limiter.wait_backoff(2)
     assert delay >= 4.0
     assert clock.now == pytest.approx(delay)
+
+
+def test_adaptive_rate_limiter_speeds_up_and_throttles() -> None:
+    clock = FakeClock()
+    limiter = make_limiter(
+        clock,
+        adaptive=True,
+        min_interval=0.5,
+        max_interval=1.5,
+        min_adaptive_interval=0.15,
+        max_adaptive_interval=2.5,
+    )
+    initial_low, initial_high = limiter.current_interval_bounds
+    assert initial_low == pytest.approx(0.5)
+    assert initial_high == pytest.approx(1.5)
+
+    for _ in range(6):
+        limiter.record_success()
+    fast_low, fast_high = limiter.current_interval_bounds
+    assert fast_low < initial_low
+    assert fast_high < initial_high
+
+    limiter.record_throttle()
+    slow_low, slow_high = limiter.current_interval_bounds
+    assert slow_low > initial_low
+    assert slow_high > initial_high

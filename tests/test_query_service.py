@@ -272,3 +272,25 @@ def test_cache_key_includes_keywords(store) -> None:
     assert service.cache_key(
         QuerySpec(113, 113, category_keyword="一般行政")
     ) != service.cache_key(QuerySpec(113, 113, subject_keyword="國文"))
+
+
+def test_overlapping_year_range_reuses_single_year_cache(store) -> None:
+    """跨年度重疊查詢時，已快取的單年度應直接沿用，只向來源請求缺漏年度。"""
+    client = StubClient(
+        {
+            111: synthetic_year_page(111),
+            112: synthetic_year_page(112),
+            113: synthetic_year_page(113),
+        }
+    )
+    service = QueryService(client, store)
+
+    first = service.query(QuerySpec(111, 112))
+    assert first.is_complete is True
+    assert client.calls == [(111, ""), (112, "")]
+
+    client.calls.clear()
+    second = service.query(QuerySpec(112, 113))
+    assert second.is_complete is True
+    assert {record.year for record in second.records} == {112, 113}
+    assert client.calls == [(113, "")]

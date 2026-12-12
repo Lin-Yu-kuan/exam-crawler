@@ -123,6 +123,8 @@ class QueryService:
         diagnostics: list[YearDiagnostics] = []
         warnings: list[str] = []
         expected_records = 0
+        pending_year_snapshots: list[QuerySnapshot] = []
+        now_dt = _now(self._clock)
 
         keywords = (
             spec.exam_name_keyword.strip(),
@@ -136,31 +138,46 @@ class QueryService:
             if should_cancel is not None and should_cancel():
                 raise QueryCancelled()
 
-            try:
-                html = self._client.search(
-                    year_roc=year,
-                    exam_code=spec.exam_code,
-                    keywords=keywords if advanced else None,
+            single_spec = replace(spec, start_year=year, end_year=year)
+            single_key = self.cache_key(single_spec)
+            cached_year: QuerySnapshot | None = None
+            if not force_refresh and len(years) > 1:
+                candidate = self._store.find_fresh(
+                    single_key, ttl_seconds=self._ttl, now=now_dt
                 )
-            except SourceError as exc:
-                # 進階查詢在第一批就失敗時，整批改用簡易查詢＋本機過濾，
-                # 避免同一份快照混用兩種查詢範圍。
-                if advanced and index == 1:
-                    advanced = False
-                    reset = getattr(self._client, "reset", None)
-                    if callable(reset):
-                        reset()
-                    warnings.append(
-                        f"伺服端關鍵字查詢失敗（{exc}），已改用完整查詢並在本機過濾"
+                if candidate is not None and candidate.is_complete and len(candidate.years) == 1:
+                    cached_year = candidate
+
+            if cached_year is not None:
+                year_diag = cached_year.years[0]
+                diagnostics.append(year_diag)
+                warnings.extend(cached_year.warnings)
+                page_records = cached_year.records
+            else:
+                try:
+                    html = self._client.search(
+                        year_roc=year,
+                        exam_code=spec.exam_code,
+                        keywords=keywords if advanced else None,
                     )
-                    html = self._client.search(year_roc=year, exam_code=spec.exam_code)
-                else:
-                    raise
+                except SourceError as exc:
+                    # 進階查詢在第一批就失敗時，整批改用簡易查詢＋本機過濾，
+                    # 避免同一份快照混用兩種查詢範圍。
+                    if advanced and index == 1:
+                        advanced = False
+                        reset = getattr(self._client, "reset", None)
+                        if callable(reset):
+                            reset()
+                        warnings.append(
+                            f"伺服端關鍵字查詢失敗（{exc}），已改用完整查詢並在本機過濾"
+                        )
+                        html = self._client.search(year_roc=year, exam_code=spec.exam_code)
+                    else:
+                        raise
 
-            page = parse_result_page(html, source_url=self._source_url)
+                page = parse_result_page(html, source_url=self._source_url)
 
-            diagnostics.append(
-                YearDiagnostics(
+                year_diag = YearDiagnostics(
                     year=year,
                     status=page.status,
                     official=page.official_counts,
@@ -168,22 +185,41 @@ class QueryService:
                     stats_text=page.stats_text,
                     warnings=page.warnings,
                 )
-            )
-            warnings.extend(f"{year} 年：{warning}" for warning in page.warnings)
+                diagnostics.append(year_diag)
+                year_warnings = [f"{year} 年：{warning}" for warning in page.warnings]
 
-            page_records = page.records
-            if use_keywords:
-                filtered = records_matching_keywords(
-                    page_records,
-                    exam_name=keywords[0],
-                    category=keywords[1],
-                    subject=keywords[2],
-                )
-                if len(filtered) != len(page_records):
-                    warnings.append(
-                        f"{year} 年：本機關鍵字過濾 {len(page_records)} → {len(filtered)} 筆"
+                page_records = page.records
+                if use_keywords:
+                    filtered = records_matching_keywords(
+                        page_records,
+                        exam_name=keywords[0],
+                        category=keywords[1],
+                        subject=keywords[2],
                     )
-                page_records = filtered
+                    if len(filtered) != len(page_records):
+                        year_warnings.append(
+                            f"{year} 年：本機關鍵字過濾 {len(page_records)} → {len(filtered)} 筆"
+                        )
+                    page_records = filtered
+                warnings.extend(year_warnings)
+
+                if len(years) > 1 and page.status in (ParseStatus.OK, ParseStatus.OK_WITH_DIFF):
+                    year_acquired = now_dt.isoformat(timespec="seconds")
+                    pending_year_snapshots.append(
+                        QuerySnapshot(
+                            snapshot_id=f"snap-{stable_hash(single_key + year_acquired + str(len(page_records)), 20)}",
+                            cache_key=single_key,
+                            spec=single_spec,
+                            records=page_records,
+                            status=page.status,
+                            years=(year_diag,),
+                            acquired_at=year_acquired,
+                            parser_version=self._parser_version,
+                            source_url=self._source_url,
+                            warnings=tuple(year_warnings),
+                            cached=False,
+                        )
+                    )
 
             for record in page_records:
                 existing = records.get(record.record_id)
@@ -224,6 +260,8 @@ class QueryService:
             warnings=tuple(warnings),
             cached=False,
         )
+        for year_snap in pending_year_snapshots:
+            self._store.save_snapshot(year_snap)
         self._store.save_snapshot(snapshot)
         return snapshot
 

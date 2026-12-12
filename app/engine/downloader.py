@@ -10,9 +10,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
+import random
+import shutil
+import threading
 import time
 import unicodedata
+import urllib.parse
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
@@ -20,15 +25,25 @@ from typing import Callable
 
 import httpx
 
+from app.crawler.moex_client import MAX_REDIRECTS, USER_AGENT, _retry_after_seconds
 from app.crawler.rate_limiter import RateLimiter
 from app.engine.path_builder import FILENAME_TYPE_TOKENS, ANSWER_TOKEN, ensure_within_root
-from app.engine.pdf_inspector import DEFAULT_TIMEOUT_SECONDS, inspect_pdf
-from app.models import AttachmentStatus, ExamAsset, ExamRecord, PdfInspection, PdfStatus
+from app.engine.pdf_inspector import DEFAULT_TIMEOUT_SECONDS, inspect_pdf, is_pdf_magic
+from app.models import (
+    AssetRole,
+    AttachmentStatus,
+    ExamAsset,
+    ExamRecord,
+    PdfInspection,
+    PdfStatus,
+    QuestionType,
+    TypeEvidence,
+)
 from app.storage.manifest import PARTS_DIRNAME, ManifestStore
 
 DEFAULT_MAX_BYTES = 100 * 1024 * 1024
 CHUNK_SIZE = 64 * 1024
-DEFAULT_MAX_ATTEMPTS = 3
+DEFAULT_MAX_ATTEMPTS = 4
 DEFAULT_ALLOWED_HOSTS = ("wwwq.moex.gov.tw", "www.moex.gov.tw")
 TYPE_TOKENS = tuple(FILENAME_TYPE_TOKENS.values()) + (ANSWER_TOKEN,)
 
@@ -50,6 +65,11 @@ class SizeLimitExceeded(DownloadError):
 
 class LengthMismatch(DownloadError):
     code = "length-mismatch"
+    retryable = True
+
+
+class TooManyRedirects(DownloadError):
+    code = "too-many-redirects"
 
 
 class InvalidPdf(DownloadError):
@@ -137,6 +157,145 @@ def _path_key(path: str) -> str:
     return unicodedata.normalize("NFC", path.replace("\\", "/")).casefold()
 
 
+@dataclass(frozen=True)
+class SharedCacheHit:
+    """雲端跨任務共用快取命中結果。"""
+
+    sha256: str
+    size_bytes: int
+    question_type: QuestionType
+    etag: str | None = None
+    last_modified: str | None = None
+
+
+class SharedPdfCache:
+    """執行緒安全的跨任務共用 PDF 快取池（含 hardlink 零複製與 LRU 容量上限）。"""
+
+    def __init__(self, cache_dir: str | Path, *, max_bytes: int = 512 * 1024 * 1024) -> None:
+        self.root = Path(cache_dir)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = max(1, max_bytes)
+        self._lock = threading.Lock()
+
+    def _entry_paths(self, url: str) -> tuple[Path, Path]:
+        digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+        subdir = self.root / digest[:2]
+        return subdir / f"{digest}.pdf", subdir / f"{digest}.json"
+
+    def try_materialize(self, url: str, dest_path: Path) -> SharedCacheHit | None:
+        """若快取命中且檔案完好，透過 hardlink（或複製）寫入 dest_path。"""
+        pdf_path, meta_path = self._entry_paths(url)
+        with self._lock:
+            if not pdf_path.is_file() or not meta_path.is_file():
+                return None
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                expected_size = int(meta["size_bytes"])
+                expected_sha = str(meta["sha256"])
+                q_type = QuestionType(meta.get("question_type", QuestionType.UNKNOWN.value))
+            except (OSError, ValueError, KeyError):
+                return None
+
+            try:
+                if pdf_path.stat().st_size != expected_size or expected_size <= 0:
+                    return None
+                with pdf_path.open("rb") as handle:
+                    if not is_pdf_magic(handle.read(1024)):
+                        return None
+                if _sha256_file(pdf_path) != expected_sha:
+                    return None
+                if dest_path.exists():
+                    dest_path.unlink()
+                try:
+                    os.link(pdf_path, dest_path)
+                except OSError:
+                    shutil.copy2(pdf_path, dest_path)
+                os.utime(pdf_path, None)
+            except OSError:
+                return None
+
+            return SharedCacheHit(
+                sha256=expected_sha,
+                size_bytes=expected_size,
+                question_type=q_type,
+                etag=meta.get("etag"),
+                last_modified=meta.get("last_modified"),
+            )
+
+    def put(
+        self,
+        url: str,
+        source_path: Path,
+        *,
+        sha256: str,
+        size_bytes: int,
+        question_type: QuestionType,
+        etag: str | None = None,
+        last_modified: str | None = None,
+    ) -> None:
+        """將已驗證的 PDF 存入快取池，超過容量上限時依 LRU 清理。"""
+        if size_bytes <= 0 or size_bytes > self.max_bytes or not source_path.is_file():
+            return
+        pdf_path, meta_path = self._entry_paths(url)
+        with self._lock:
+            pdf_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_pdf = pdf_path.with_suffix(".pdf.tmp")
+            tmp_meta = meta_path.with_suffix(".json.tmp")
+            try:
+                if tmp_pdf.exists():
+                    tmp_pdf.unlink()
+                try:
+                    os.link(source_path, tmp_pdf)
+                except OSError:
+                    shutil.copy2(source_path, tmp_pdf)
+                os.replace(tmp_pdf, pdf_path)
+
+                meta_payload = {
+                    "sha256": sha256,
+                    "size_bytes": size_bytes,
+                    "question_type": question_type.value,
+                    "etag": etag,
+                    "last_modified": last_modified,
+                }
+                tmp_meta.write_text(json.dumps(meta_payload, ensure_ascii=False), encoding="utf-8")
+                os.replace(tmp_meta, meta_path)
+            except OSError:
+                for leftover in (tmp_pdf, tmp_meta):
+                    try:
+                        if leftover.exists():
+                            leftover.unlink()
+                    except OSError:
+                        pass
+                return
+            self._evict_if_needed_locked()
+
+    def _evict_if_needed_locked(self) -> None:
+        entries: list[tuple[float, int, Path]] = []
+        total = 0
+        for pdf_file in self.root.glob("*/*.pdf"):
+            try:
+                stat = pdf_file.stat()
+            except OSError:
+                continue
+            total += stat.st_size
+            entries.append((stat.st_mtime, stat.st_size, pdf_file))
+        if total <= self.max_bytes:
+            return
+        target_bytes = int(self.max_bytes * 0.85)
+        entries.sort(key=lambda item: item[0])
+        for _, size, pdf_file in entries:
+            if total <= target_bytes:
+                break
+            meta_file = pdf_file.with_suffix(".json")
+            for target in (pdf_file, meta_file):
+                try:
+                    if target.exists():
+                        target.unlink()
+                except OSError:
+                    pass
+            total -= size
+
+
 class Downloader:
     """單一附件下載器；可被多執行緒呼叫，不共用可變的 HTTP 狀態。"""
 
@@ -156,14 +315,28 @@ class Downloader:
         sleep: Callable[[float], None] = time.sleep,
         path_resolver: Callable[[DownloadTarget, PdfInspection], str] | None = None,
         rate_limiter: RateLimiter | None = None,
+        rng: random.Random | None = None,
+        shared_cache: SharedPdfCache | None = None,
     ) -> None:
         self._root = Path(root)
         self._root.mkdir(parents=True, exist_ok=True)
         self._parts_dir = self._root / PARTS_DIRNAME
         self._parts_dir.mkdir(parents=True, exist_ok=True)
         self._store = store
-        self._client_factory = client_factory or (
-            lambda: httpx.Client(follow_redirects=False, timeout=timeout)
+        self._client_factory = client_factory
+        self._shared_client: httpx.Client | None = (
+            httpx.Client(
+                headers={"User-Agent": USER_AGENT},
+                follow_redirects=False,
+                timeout=timeout,
+                limits=httpx.Limits(
+                    max_keepalive_connections=8,
+                    max_connections=16,
+                    keepalive_expiry=30.0,
+                ),
+            )
+            if client_factory is None
+            else None
         )
         self._snapshot_id = snapshot_id
         self._allowed_hosts = tuple(host.lower() for host in allowed_hosts)
@@ -174,6 +347,31 @@ class Downloader:
         self._sleep = sleep
         self._path_resolver = path_resolver
         self._rate_limiter = rate_limiter
+        self._rng = rng or random.Random()
+        self._shared_cache = shared_cache
+
+    def close(self) -> None:
+        """關閉共用的 HTTP 連線池。"""
+        if self._shared_client is not None:
+            self._shared_client.close()
+
+    def __enter__(self) -> Downloader:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def _client_context(self):
+        if self._shared_client is not None:
+            return nullcontext(self._shared_client)
+        assert self._client_factory is not None
+        return self._client_factory()
+
+    def _retry_delay(self, attempt: int) -> float:
+        if self._rate_limiter is not None:
+            return self._rate_limiter.backoff_delay(attempt)
+        base = min(30.0, float(2 ** (attempt - 1)))
+        return base + base * 0.25 * self._rng.random()
 
     # --- 對外 API -----------------------------------------------------
     def download(
@@ -227,9 +425,11 @@ class Downloader:
             except Cancelled as exc:
                 return self._cancelled(target, exc.message)
             except (httpx.HTTPError, httpx.TimeoutException) as exc:
+                if self._rate_limiter is not None:
+                    self._rate_limiter.record_throttle()
                 error: DownloadError = TransientError(f"連線中斷：{type(exc).__name__}")
                 if attempt < self._max_attempts:
-                    self._sleep(min(30.0, 2 ** (attempt - 1)))
+                    self._sleep(self._retry_delay(attempt))
                     continue
                 self._store.fail_attachment(
                     asset_id=asset.asset_id,
@@ -244,7 +444,7 @@ class Downloader:
                 )
             except DownloadError as exc:
                 if exc.retryable and attempt < self._max_attempts:
-                    self._sleep(min(30.0, 2 ** (attempt - 1)))
+                    self._sleep(self._retry_delay(attempt))
                     continue
                 self._store.fail_attachment(
                     asset_id=asset.asset_id,
@@ -598,46 +798,99 @@ class Downloader:
         written = 0
 
         try:
-            limiter_slot = self._rate_limiter.slot() if self._rate_limiter else nullcontext()
-            with limiter_slot:
-                with self._client_factory() as client:
-                    with client.stream("GET", asset.url) as response:
-                        self._raise_for_status(response)
-                        declared = _declared_length(response)
-                        if declared is not None and declared > self._max_bytes:
-                            raise SizeLimitExceeded(
-                                f"附件超過大小上限（{declared} > {self._max_bytes} bytes）"
-                            )
-
-                        with part_path.open("wb") as handle:
-                            for chunk in response.iter_bytes(CHUNK_SIZE):
-                                if should_cancel is not None and should_cancel():
-                                    raise Cancelled("下載中取消")
-                                written += len(chunk)
-                                if written > self._max_bytes:
-                                    raise SizeLimitExceeded(
-                                        f"附件超過大小上限（已接收 {written} bytes，上限 {self._max_bytes}）"
-                                    )
-                                digest.update(chunk)
-                                handle.write(chunk)
-
-                        if declared is not None and written != declared:
-                            raise LengthMismatch(
-                                f"傳輸長度不符（宣告 {declared} bytes，實際 {written} bytes）"
-                            )
-                        etag = response.headers.get("etag")
-                        last_modified = response.headers.get("last-modified")
-
-            if written == 0:
-                raise InvalidPdf("下載內容為空")
-
-            inspection = self._inspector(part_path, timeout=self._sniff_timeout)
-            if inspection.status is PdfStatus.INVALID:
-                raise InvalidPdf(
-                    f"附件不是有效的 PDF（{inspection.reason_code}）"
+            cache_hit = (
+                self._shared_cache.try_materialize(asset.url, part_path)
+                if self._shared_cache is not None
+                else None
+            )
+            if cache_hit is not None:
+                written = cache_hit.size_bytes
+                sha256 = cache_hit.sha256
+                etag = cache_hit.etag
+                last_modified = cache_hit.last_modified
+                inspection = PdfInspection(
+                    status=PdfStatus.VALID,
+                    reason_code="shared-cache",
+                    size_bytes=written,
+                    sha256=sha256,
+                    page_count=None,
+                    has_text=True,
+                    text_length=0,
+                    text_preview="",
+                    evidence=TypeEvidence(
+                        question_type=cache_hit.question_type,
+                        source="shared-cache",
+                        reason="命中共用 PDF 快取池",
+                        rule_version="cache-v1",
+                    ),
+                    elapsed_ms=0.0,
                 )
+            else:
+                with self._client_context() as client:
+                    current_url = asset.url
+                    completed_stream = False
+                    for _ in range(MAX_REDIRECTS + 1):
+                        self._validate_url(current_url)
+                        limiter_slot = self._rate_limiter.slot() if self._rate_limiter else nullcontext()
+                        with limiter_slot:
+                            with client.stream("GET", current_url) as response:
+                                if response.is_redirect and response.headers.get("location"):
+                                    current_url = urllib.parse.urljoin(
+                                        current_url, response.headers["location"]
+                                    )
+                                    continue
+                                self._raise_for_status(response)
+                                declared = _declared_length(response)
+                                if declared is not None and declared > self._max_bytes:
+                                    raise SizeLimitExceeded(
+                                        f"附件超過大小上限（{declared} > {self._max_bytes} bytes）"
+                                    )
 
-            sha256 = digest.hexdigest()
+                                with part_path.open("wb") as handle:
+                                    for chunk in response.iter_bytes(CHUNK_SIZE):
+                                        if should_cancel is not None and should_cancel():
+                                            raise Cancelled("下載中取消")
+                                        written += len(chunk)
+                                        if written > self._max_bytes:
+                                            raise SizeLimitExceeded(
+                                                f"附件超過大小上限（已接收 {written} bytes，上限 {self._max_bytes}）"
+                                            )
+                                        digest.update(chunk)
+                                        handle.write(chunk)
+
+                                if declared is not None and written != declared:
+                                    raise LengthMismatch(
+                                        f"傳輸長度不符（宣告 {declared} bytes，實際 {written} bytes）"
+                                    )
+                                etag = response.headers.get("etag")
+                                last_modified = response.headers.get("last-modified")
+                                completed_stream = True
+                                break
+                    if not completed_stream:
+                        raise TooManyRedirects(f"重新導向次數過多：{asset.url}")
+
+                if written == 0:
+                    raise InvalidPdf("下載內容為空")
+
+                if self._rate_limiter is not None:
+                    self._rate_limiter.record_success()
+
+                sha256 = digest.hexdigest()
+                skip_text = asset.role is not AssetRole.QUESTION
+                try:
+                    inspection = self._inspector(
+                        part_path,
+                        timeout=self._sniff_timeout,
+                        precomputed_sha256=sha256,
+                        skip_text_extraction=skip_text,
+                    )
+                except TypeError:
+                    inspection = self._inspector(part_path, timeout=self._sniff_timeout)
+
+                if inspection.status is PdfStatus.INVALID:
+                    raise InvalidPdf(
+                        f"附件不是有效的 PDF（{inspection.reason_code}）"
+                    )
 
             shared = self._find_shared(sha256, asset.asset_id)
             if shared is not None:
@@ -691,6 +944,16 @@ class Downloader:
                 version=version,
             )
             os.replace(part_path, final_path)
+            if self._shared_cache is not None and cache_hit is None:
+                self._shared_cache.put(
+                    asset.url,
+                    final_path,
+                    sha256=sha256,
+                    size_bytes=written,
+                    question_type=inspection.evidence.question_type,
+                    etag=etag,
+                    last_modified=last_modified,
+                )
             self._store.complete_attachment(
                 asset_id=asset.asset_id,
                 path=relative,
@@ -786,8 +1049,15 @@ class Downloader:
         if status == 403:
             raise AccessDenied(f"來源拒絕存取（HTTP 403）：{response.url}")
         if status in (429, 503):
+            if self._rate_limiter is not None:
+                self._rate_limiter.record_throttle()
+                retry_after = _retry_after_seconds(response)
+                if retry_after:
+                    self._rate_limiter.apply_retry_after(retry_after)
             raise ServerError(f"來源限流或不可用（HTTP {status}）：{response.url}")
         if status >= 500:
+            if self._rate_limiter is not None:
+                self._rate_limiter.record_throttle()
             raise ServerError(f"來源伺服器錯誤（HTTP {status}）：{response.url}")
         if status >= 400:
             raise DownloadError(f"下載失敗（HTTP {status}）：{response.url}")

@@ -12,11 +12,15 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import multiprocessing
-import queue as queue_module
+import os
+import signal
+import threading
 import re
 import time
+from concurrent.futures import ProcessPoolExecutor, TimeoutError as FuturesTimeoutError
 from pathlib import Path
 
 from app.models import PdfInspection, PdfStatus, QuestionType, TypeEvidence
@@ -151,52 +155,99 @@ def is_pdf_magic(header: bytes) -> bool:
     return b"%PDF-" in header[:PDF_MAGIC_WINDOW]
 
 
-def _worker(path: str, max_chars: int, result_queue) -> None:
-    """子程序：抽取第一頁文字；例外一律回報，不以 pass 吞掉問題。"""
+def _extract_first_page_worker(path: str, max_chars: int) -> tuple[str, int | None, str]:
+    """子程序任務：抽取第一頁文字；例外一律回報，不以 pass 吞掉問題。"""
     try:
         from pypdf import PdfReader
 
         reader = PdfReader(path)
         page_count = len(reader.pages)
         if page_count == 0:
-            result_queue.put(("empty", 0, ""))
-            return
+            return ("empty", 0, "")
         text = reader.pages[0].extract_text() or ""
-        result_queue.put(("ok", page_count, text[:max_chars]))
+        return ("ok", page_count, text[:max_chars])
     except BaseException as exc:  # noqa: BLE001 - 邊界程序需回報所有失敗型別
-        result_queue.put(("error", None, f"{type(exc).__name__}: {exc}"))
+        return ("error", None, f"{type(exc).__name__}: {exc}")
+
+
+class _PdfPoolManager:
+    """常駐型 PDF 嗅探程序池；避免每檔 spawn 新 Python 程序。"""
+
+    def __init__(self, max_workers: int = 2) -> None:
+        self._max_workers = max_workers
+        self._lock = threading.Lock()
+        self._pool: ProcessPoolExecutor | None = None
+
+    def _get_pool(self) -> ProcessPoolExecutor:
+        if self._pool is None:
+            ctx = multiprocessing.get_context("spawn")
+            self._pool = ProcessPoolExecutor(max_workers=self._max_workers, mp_context=ctx)
+        return self._pool
+
+    def _reset_pool_locked(self) -> None:
+        pool = self._pool
+        self._pool = None
+        if pool is None:
+            return
+        processes = getattr(pool, "_processes", None)
+        if isinstance(processes, dict):
+            for proc in list(processes.values()):
+                try:
+                    if proc.is_alive():
+                        proc.kill()
+                except Exception:
+                    pass
+        try:
+            pool.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+
+    def shutdown(self) -> None:
+        with self._lock:
+            self._reset_pool_locked()
+
+    def run(
+        self, path: str, max_chars: int, timeout: float
+    ) -> tuple[str, int | None, str]:
+        with self._lock:
+            pool = self._get_pool()
+            try:
+                future = pool.submit(_extract_first_page_worker, path, max_chars)
+            except Exception:
+                self._reset_pool_locked()
+                pool = self._get_pool()
+                future = pool.submit(_extract_first_page_worker, path, max_chars)
+
+        try:
+            return future.result(timeout=timeout)
+        except FuturesTimeoutError:
+            future.cancel()
+            with self._lock:
+                self._reset_pool_locked()
+            return "timeout", None, f"嗅探逾時（{timeout} 秒）"
+        except Exception as exc:
+            with self._lock:
+                self._reset_pool_locked()
+            return "error", None, f"{type(exc).__name__}: {exc}"
+
+
+_POOL_MANAGER = _PdfPoolManager(max_workers=2)
+atexit.register(_POOL_MANAGER.shutdown)
+
+
+def shutdown_pdf_pool() -> None:
+    """關閉常駐 PDF 嗅探程序池（供測試或結束清理使用）。"""
+    _POOL_MANAGER.shutdown()
 
 
 def sniff_first_page_text(
     path: str | Path, *, timeout: float = DEFAULT_TIMEOUT_SECONDS, max_chars: int = MAX_PREVIEW_CHARS
 ) -> tuple[str, int | None, str]:
-    """在可終止的子程序中抽取首頁文字。
+    """在可終止的常駐子程序池中抽取首頁文字。
 
     回傳 (狀態, 頁數, 文字或錯誤訊息)；狀態為 ok／empty／error／timeout。
     """
-    context = multiprocessing.get_context("spawn")
-    result_queue = context.Queue()
-    process = context.Process(
-        target=_worker, args=(str(path), max_chars, result_queue), daemon=True
-    )
-    process.start()
-    try:
-        process.join(timeout)
-        if process.is_alive():
-            process.terminate()
-            process.join(1.0)
-            if process.is_alive():  # 極端情況再強制結束
-                process.kill()
-                process.join(1.0)
-            return "timeout", None, f"嗅探逾時（{timeout} 秒）"
-        try:
-            status, page_count, payload = result_queue.get(timeout=1.0)
-        except queue_module.Empty:
-            return "error", None, "子程序未回傳結果"
-        return status, page_count, payload
-    finally:
-        result_queue.close()
-        result_queue.join_thread()
+    return _POOL_MANAGER.run(str(path), max_chars, timeout)
 
 
 def _sha256_of(path: Path) -> str:
@@ -212,6 +263,8 @@ def inspect_pdf(
     *,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     max_chars: int = MAX_PREVIEW_CHARS,
+    precomputed_sha256: str | None = None,
+    skip_text_extraction: bool = False,
 ) -> PdfInspection:
     """檢查單一 PDF 檔案：有效性、首頁文字與題型證據。"""
     started = time.perf_counter()
@@ -232,7 +285,7 @@ def inspect_pdf(
     size = target.stat().st_size
     with target.open("rb") as handle:
         header = handle.read(PDF_MAGIC_WINDOW)
-    digest = _sha256_of(target)
+    digest = precomputed_sha256 if precomputed_sha256 else _sha256_of(target)
 
     if not is_pdf_magic(header):
         preview = header[:64].decode("utf-8", errors="replace")
@@ -247,6 +300,22 @@ def inspect_pdf(
                 QuestionType.UNKNOWN,
                 "pdf:not-pdf",
                 "檔案沒有 PDF 特徵（可能是 HTML 錯誤頁或登入頁），不得視為有效附件",
+            ),
+            started,
+        )
+
+    if skip_text_extraction:
+        return _result(
+            PdfStatus.VALID,
+            "ok-header-only",
+            size,
+            digest,
+            None,
+            "",
+            _evidence(
+                QuestionType.UNKNOWN,
+                "pdf:header-only",
+                "已驗證 PDF 檔頭，依附件角色略過首頁文字抽取",
             ),
             started,
         )

@@ -188,3 +188,32 @@ def test_missing_file_is_invalid(tmp_path: pathlib.Path) -> None:
 def test_magic_check_accepts_leading_bytes() -> None:
     assert is_pdf_magic(b"\r\n%PDF-1.7 ...")
     assert not is_pdf_magic(b"<html>")
+
+
+def test_skip_text_extraction_still_rejects_non_pdf_and_uses_precomputed_hash(
+    pdf_dir: pathlib.Path, tmp_path: pathlib.Path
+) -> None:
+    fake = tmp_path / "fake.pdf"
+    fake.write_text("<html>not a pdf</html>", encoding="utf-8")
+    bad = inspect_pdf(fake, skip_text_extraction=True)
+    assert bad.status is PdfStatus.INVALID
+    assert bad.reason_code == "not-pdf"
+
+    ok = inspect_pdf(
+        pdf_dir / "113010_501_0101_Q.pdf",
+        precomputed_sha256="a" * 64,
+        skip_text_extraction=True,
+    )
+    assert ok.status is PdfStatus.VALID
+    assert ok.reason_code == "ok-header-only"
+    assert ok.sha256 == "a" * 64
+    assert ok.evidence.question_type is QuestionType.UNKNOWN
+
+
+def test_pool_recovers_after_timeout(pdf_dir: pathlib.Path) -> None:
+    timed_out = inspect_pdf(pdf_dir / "113010_501_0101_Q.pdf", timeout=0.001)
+    assert timed_out.status is PdfStatus.SNIFF_FAILED
+
+    recovered = inspect_pdf(pdf_dir / "112090_301_0305_Q.pdf")
+    assert recovered.status is PdfStatus.VALID
+    assert recovered.reason_code == "ok"

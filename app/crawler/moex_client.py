@@ -204,6 +204,7 @@ class MoexClient:
             try:
                 response = self._send_once(method, url, data)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
+                self._limiter.record_throttle()
                 if attempt >= self._max_attempts:
                     raise SourceError(
                         f"連線失敗（{type(exc).__name__}），已重試 {attempt} 次：{url}",
@@ -214,6 +215,7 @@ class MoexClient:
 
             status = response.status_code
             if status in (429, 503):
+                self._limiter.record_throttle()
                 retry_after = _retry_after_seconds(response)
                 if retry_after:
                     self._limiter.apply_retry_after(retry_after)
@@ -227,6 +229,7 @@ class MoexClient:
             if status == 404:
                 raise NotFound(url)
             if status >= 500:
+                self._limiter.record_throttle()
                 if attempt >= self._max_attempts:
                     raise SourceError(
                         f"來源暫時無法使用（HTTP {status}）：{url}", category="server-error"
@@ -237,6 +240,7 @@ class MoexClient:
                 raise SourceError(f"來源回應 HTTP {status}：{url}", category="http-error")
             if ERROR_PAGE_MARKER in str(response.url):
                 raise SourceErrorPage(str(response.url))
+            self._limiter.record_success()
             return response
 
     # --- 表單狀態 -----------------------------------------------------

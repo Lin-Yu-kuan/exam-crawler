@@ -131,3 +131,32 @@ def test_absolute_path_rejected(tmp_path):
 
 def test_empty_export(tmp_path):
     assert web_app._create_zip_from_paths(str(tmp_path), ()) == (None, 0)
+
+
+def test_task_zip_cache_avoids_rebuilding_on_rerun(tmp_path, monkeypatch):
+    """相同任務狀態下應命中 session_state 快取，不重複呼叫 export_paths / 打包。"""
+    (tmp_path / "試題.pdf").write_bytes(b"%PDF-1.4 cached")
+    calls = {"export": 0}
+
+    class DummyController:
+        def export_paths(self):
+            calls["export"] += 1
+            return ("試題.pdf",)
+
+    class DummyState:
+        task_id = "task-cache-1"
+        attempt = 1
+        done = 1
+
+    fake_session: dict = {}
+    monkeypatch.setattr(web_app.st, "session_state", fake_session, raising=False)
+
+    ctrl = DummyController()
+    state = DummyState()
+
+    data1, count1 = web_app._get_or_build_task_zip(str(tmp_path), ctrl, state)
+    data2, count2 = web_app._get_or_build_task_zip(str(tmp_path), ctrl, state)
+
+    assert count1 == 1 and count2 == 1
+    assert data1 == data2
+    assert calls["export"] == 1

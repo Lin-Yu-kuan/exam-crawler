@@ -180,6 +180,9 @@ class ManifestStore:
         """每次操作各自開關連線（自動提交模式，交易由呼叫端明訂）。"""
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000;")
+        conn.execute("PRAGMA synchronous=NORMAL;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
         try:
             yield conn
         finally:
