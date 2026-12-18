@@ -1,0 +1,25 @@
+[
+  {
+    "id": 1,
+    "priority": 1,
+    "action": {
+      "type": "modifyHeaders",
+      "requestHeaders": [
+        {
+          "header": "Origin",
+          "operation": "set",
+          "value": "https://wwwq.moex.gov.tw"
+        },
+        {
+          "header": "Referer",
+          "operation": "set",
+          "value": "https://wwwq.moex.gov.tw/exam/wFrmExamQandASearch.aspx"
+        }
+      ]
+    },
+    "condition": {
+      "urlFilter": "||wwwq.moex.gov.tw/exam/",
+      "resourceTypes": ["xmlhttprequest", "other"]
+    }
+  }
+]

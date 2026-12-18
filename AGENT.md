@@ -10,25 +10,26 @@ UI、註解、Docstring 與人類可讀日誌使用台灣繁體中文；程式�
 
 ## 2. 技術選擇與結構
 
-MVP 固定 Python 3.10+、httpx 同步 Client、BeautifulSoup＋lxml、pypdf、SQLite、Streamlit。以小型背景工作池處理下載，避免同時維護同步與非同步兩套實作。鎖定經驗證的套件版本，將開發依賴與執行依賴分開。
+本專案採 **Chrome Extension (Manifest V3)**、TypeScript 5.8、React 19、Vite 6、Tailwind CSS 4、`idb`（IndexedDB）、`pdfjs-dist`（獨立 Web Worker 5 秒硬逾時）、`fflate`（ZIP 匯出）與 Vitest。完全免後端伺服器，透過 `declarativeNetRequest` 對齊考選部同源標頭，並以 File System Access API 靜默讀寫本機題庫資料夾。
 
 | 模組 | 責任與邊界 |
 | --- | --- |
-| app/models.py | Enum、dataclass、穩定 ID 與共用契約，不做 I/O |
-| app/config.py | 超時、限速、大小限制、來源白名單及模板預設 |
-| app/crawler/moex_client.py | HTTP、Session、表單事件；不處理 UI 或寫檔 |
-| app/crawler/parser.py | HTML／表單解析為模型；不做網路或 PDF I/O |
-| app/crawler/rate_limiter.py | 所有站點請求共用的限速、在途上限（預設 2，範圍 1～4）、退避及 Retry-After |
-| app/engine/query_service.py | 年度批次查詢、快照完整性（統計與列數雙軌核對）、快取及查詢恢復 |
-| app/engine/filter.py | 純函式比對、候選聚合與選取計算 |
-| app/engine/pdf_inspector.py | PDF 有效性與首頁題型證據；受大小、時間限制 |
-| app/engine/path_builder.py | 純路徑計算、模板驗證、清理與碰撞方案，不下載 |
-| app/engine/downloader.py | 串流暫存、驗證、歸檔與附件重試；可被多執行緒呼叫，需執行緒安全 |
-| app/engine/task_service.py | 任務狀態、取消、進度、執行緒池派送（查詢串行／下載併發）與 UI 提交去重 |
-| app/storage/manifest.py | SQLite 快照、附件狀態、版本與啟動核對 |
-| app/ui/web_app.py | Streamlit 畫面與使用者輸入，不內嵌業務邏輯 |
+| `src/core/models.ts` / `sha256.ts` | Enum、型別介面、穩定 ID、試卷群組鍵（`paper-v1`）與 SHA-256，不做 I/O |
+| `src/core/rateLimiter.ts` | 全站共用的非同步限速器、在途上限（預設 2，範圍 1～4）、退避及 `Retry-After` |
+| `src/core/moexClient.ts` | 瀏覽器 `fetch`、WebForms 表單事件、`chrome.cookies` Session 重置與網域白名單 |
+| `src/core/parser.ts` | `DOMParser` 解析 HTML／表單為模型、Big5/UTF-8 安全解碼與雙軌統計核對 |
+| `src/core/queryService.ts` | 年度批次查詢、快照完整性核對與 24 小時 IndexedDB 快取 |
+| `src/core/filter.ts` | 純函式比對、三欄多向交叉收斂、4 組共同科目家族預設與試卷去重統計 |
+| `src/core/pdfInspector.ts` & `src/workers/pdfSniffer.worker.ts` | PDF 有效性檢查與首頁前 300 字題型證據（獨立 Web Worker 5 秒硬逾時終止） |
+| `src/core/pathBuilder.ts` | 純路徑計算、A/B/C/D 模板驗證、UTF-8 200 bytes 安全截斷與碰撞消歧 |
+| `src/storage/manifestStore.ts` | IndexedDB 快照快取、附件狀態、版本、偏好設定與 `FileSystemDirectoryHandle` 記憶 |
+| `src/storage/fileSystemAdapter.ts` | File System Access API 本機原子寫入、原地搬移與空目錄清理（附記憶體模擬版供測試與 ZIP 模式） |
+| `src/core/downloader.ts` | 100 MiB 串流保護、PDF 驗證、SHA-256 內容去重、原地搬移與版本保留 |
+| `src/core/taskService.ts` & `src/core/zipExporter.ts` | 試卷代表單次下載與跟隨者共用、有界併發池、取消與重試、原地整理與 `fflate` ZIP 打包 |
+| `src/background/serviceWorker.ts` & `src/content/moexInject.ts` | 單例全頁工作台分頁管理與考選部頁面 Shadow DOM 快捷入口 |
+| `src/ui/` | React 全頁工作台介面（側邊欄、查詢面板、三欄篩選板、下載任務面板），不內嵌爬蟲邏輯 |
 
-入口為 main.py；另保留 docs/source-validation.md、tests/fixtures/、tests/ 與 downloads/。產生的題庫、資料庫、暫存及日誌不納入版本控制。
+建置輸出位於 `dist/`（可直接載入至 `chrome://extensions/`）；保留 `docs/source-validation.md` 與 `tests/fixtures/` 供 Vitest 回歸驗證。
 
 ## 3. 資料模型契約
 

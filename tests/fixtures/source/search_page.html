@@ -1,0 +1,438 @@
+
+
+<!DOCTYPE html>
+
+<html xmlns="http://www.w3.org/1999/xhtml" lang="zh-Hant">
+<head>
+<meta property="og:image" content="http://wwwq.moex.gov.tw/images/ShareLogo.png" />
+<meta property="og:title" content="考畢試題查詢平臺-考選部" />
+<meta property="og:description" content="考畢試題查詢平臺-考選部" /><meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
+    <!-- The above 3 meta tags *must* come first in the head; any other head content must come *after* these tags -->
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" /><meta name="viewport" content="width=device-width, initial-scale=1" /><title>
+	考畢試題查詢平臺-考選部
+</title><meta http-equiv="X-Frame-Options" content="deny" /> 
+    
+    <script type="text/javascript">
+        if (self == top) {
+            document.documentElement.style.display = 'block';
+        }
+        else { top.location = self.location; }
+    </script>
+        
+    <link href="/library/Bootstrap/reset.min.css" rel="stylesheet" type="text/css" /><link href="/library/Bootstrap/dist/css/bootstrap.min.css" rel="stylesheet" type="text/css" /><link href="/library/cssMoexWebRwd.min.css" rel="stylesheet" type="text/css" />
+        
+    
+    <script src="/library/Bootstrap/jquery-3.6.0.min.js" type="text/javascript"></script>
+
+    <script src="/library/Bootstrap/dist/js/bootstrap.min.js" type="text/javascript"></script>
+    
+    <script src="/library/jquery_dotdotdot.min.js" type="text/javascript"></script>
+        
+    <!-- IE10 viewport hack for Surface/desktop Windows 8 bug -->
+    <script src="/library/Bootstrap/ie10-viewport-bug-workaround.min.js" type="text/javascript"></script>
+    <script src="/library/jsMoexWeb.min.js" type="text/javascript"></script>
+    
+    <script type="text/javascript">
+        $(document).ready(function () {            
+            $('.cssTextOverflow').dotdotdot({ watch: 'window' });
+
+            // 把第一層的連結調整為可點選
+            $('.navbar-nav > li > a').click(function () {
+                //location.href = this.href;                
+                if (typeof ($(this).attr('target')) == "undefined") {
+                    location.href = this.href;
+                } else {
+                    window.open(this.href, $(this).attr('target')); 
+                }                
+            });
+            
+            //配合無障礙「定位點」在 Firefox 環境，看不出位置問題
+            //將直接執行內含的超連結，而自動轉至超連結指向的頁面，使定位點失去最重要的「定位」功效
+            //因此，停用 Firefox 時，定位點之 click 動作
+            if (navigator.userAgent.match("Firefox")) {
+                $('a[accesskey]').click(function () {
+                    return false;
+                });
+            };
+
+            $('a.font_size').on('click', function () {
+                OnClickChagneFontSize(this.id);
+                return false;
+            });
+
+            $('#gotocenter,.aPageTop').on('click', function () {
+                $("html, body").animate({ scrollTop: 0 }, "slow");
+            });
+        });
+        //快速鍵﹝Accesskey﹞Alt + C or Alt + L, 捲軸置頂 scrollTop = 0
+        $(document).keydown(function (e) {
+            if (e.altKey && (e.which == 67 || e.which == 76)) {
+                $("html, body").animate({ scrollTop: 0 }, "slow");
+            }
+        });
+    </script>
+
+    
+    <!-- Global site tag (gtag.js) - Google Analytics -->
+    <!-- Google tag (gtag.js) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-2F1G8SC6RK"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag() { dataLayer.push(arguments); }
+        gtag('js', new Date());
+
+        gtag('config', 'G-2F1G8SC6RK');
+    </script>
+    <noscript>
+        <link href="/library/cssMoexNoscript.min.css" rel="stylesheet" type="text/css" />
+    </noscript>
+    
+    <style>
+        .btn-mode {
+            background-color: #3c8200;
+            color: #fff;
+            font-size: 85%;
+            border: none;
+            padding: 2px 15px;
+            margin-left: 5px;
+        }
+        .btn-mode:disabled {
+            background-color:gray;
+        }
+    </style>
+    <script type="text/javascript" language="javascript">
+        function focusTextBox(obj, objtxt) {
+            if (obj.value == objtxt) {
+                obj.value = '';
+                obj.select();
+            }
+        }
+        function blurTextBox(obj, objtxt) {
+            if (obj.value == '') {
+                obj.value = objtxt;
+            }
+        }
+        function setHidValue() {
+            var obj = document.getElementById('ctl00_holderContent_hidStatus');
+            obj.value = '1';
+        }
+
+        function checkall(num, maj) {
+            var tag = num;
+            var Alen = num.length;
+            var switch_checked = maj.checked;
+            var len = document.aspnetForm.elements.length;
+
+            for (var i = 0; i < len; i++) {
+                if (document.aspnetForm.elements[i].name.indexOf(tag) != -1)
+                    document.aspnetForm.elements[i].checked = switch_checked;
+            }
+        }
+    </script>
+</head>
+<body>
+    <form name="aspnetForm" method="post" action="wFrmExamQandASearch.aspx" id="aspnetForm">
+<div>
+<input type="hidden" name="__EVENTTARGET" id="__EVENTTARGET" value="" />
+<input type="hidden" name="__EVENTARGUMENT" id="__EVENTARGUMENT" value="" />
+<input type="hidden" name="__LASTFOCUS" id="__LASTFOCUS" value="" />
+<input type="hidden" name="__VIEWSTATE" id="__VIEWSTATE" value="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" />
+</div>
+
+<script type="text/javascript">
+//<![CDATA[
+var theForm = document.forms['aspnetForm'];
+if (!theForm) {
+    theForm = document.aspnetForm;
+}
+function __doPostBack(eventTarget, eventArgument) {
+    if (!theForm.onsubmit || (theForm.onsubmit() != false)) {
+        theForm.__EVENTTARGET.value = eventTarget;
+        theForm.__EVENTARGUMENT.value = eventArgument;
+        theForm.submit();
+    }
+}
+//]]>
+</script>
+
+
+<script src="/WebResource.axd?d=krlfWsYqGFqNJFQMANxPNuygqflGnjRZNI6hBdjhZwk0jS3270wIVB46g2IV3CUTIlN3MpmAvmU6MimMUgNoRPSB9mY1&amp;t=639191008048199015" type="text/javascript"></script>
+
+
+<script src="/ScriptResource.axd?d=p1vrxQoWG7gyZlDdbEty6wtBBRLULG5fXVapJ463NqMHsfMdSPq1W48hwuqpCLYctRhrWXP1l8G4fN2Mx-ermYJxwplgmdBWb4NqbVGDMs0XCACX3CzDZ1KeJ7UKEIhSUIvvAHkRVj-bNlUQqAXGIUK94Q1HKTK6nGAMmzLupNYvkv8j0&amp;t=559a934d" type="text/javascript"></script>
+<script src="/ScriptResource.axd?d=tCWKrScGqDm4zA5bkIoCJwDgCxA57QLQRlxEvUmPhgml5cQ3COQxZ6pmTpwAuOE-IfLwxgTAYA_XMgtWpBUPpvXGXEWdoTW5MwEhDHTQ7d8u1JCaqrn0XzuL87pYHKw8BCcME2pXiU8_lo0n8ugj5EwAQHj6Klqt6gZEBXcOMFDCc1p4gq5MoIQRIkQQWG3sBBiaQw2&amp;t=559a934d" type="text/javascript"></script>
+<div>
+
+	<input type="hidden" name="__VIEWSTATEGENERATOR" id="__VIEWSTATEGENERATOR" value="06414AAC" />
+	<input type="hidden" name="__VIEWSTATEENCRYPTED" id="__VIEWSTATEENCRYPTED" value="" />
+	<input type="hidden" name="__EVENTVALIDATION" id="__EVENTVALIDATION" value="5gn1n12PEEv0u5CqZwpv1euRb+HtggBQlDFRnfbhetNWlLroc0tmB6Wl9mC/XggOcjChSImGMeeQZESPnKwLoxU0da8w5FxAgOBOXtsExKDsYeY4FarTX3A2sKR//JdccJduea0sIp7BnBKKzM+sxOYgwb/ipTlBhihyzqvB2FBMy7XQYnXncfI85M/WiXQzxOU+hKKPd4YL8yxm35UtlOa1n6rNH4FOstySkT2a2uVoadWZjRjP9OKe6aYU3cjNF8IYIeL5HGMUTO9kqTi46WuDQTLxd2oimwdXUb6bCgx8NRGr13fHPRYvjVuT2aHUN1iZR0W3I7HyphLYxd+XYZ1BVSLFhueIYjf+2XdBL0uds4j1Fo+Fa/AeyIcYkMO7lbpYlTk//iJQNA4v42YMLPUI1WZwR4dlF9Cz6FBMi3KJ6FKFjLinUsMKXM5OMvH27XEHs2pDdeHxocrl1ftuu5mcNVOgAkMjo778VJi6FIwy1SIh2Donsp1ZGOGI375sQ2e9E1CSqGPY/DXIoYqNZncjEV0s1efkDBlapORzu7Q/T8iWAIFhFt3RFLEfJ3sJsXGkc9YpPY5FgISvxVuiWDUuZyreD27zQXyQZlITZIXnCasiXf6zfubVoYUK5lxiXF0tw51eUa7ceOA/XtKGPkylvLHC2jOKsHkj/OGDGGjFkk4uB64hM7qOEbTbMCWn8L7MovyeKYvQomMuP70Yf6KeAWGnIl0VlgUD7yxGTvYkSgiT9bJzDoeyuEw1JUCaoGN2Y/9pgAHaCz7147seT6fdY+thgXtFHfY7TVn35i4HjWugyaD9v/AlhAsXjpuZGPmo8A==" />
+</div>
+        <div>
+            <a href='#C' id="gotocenter" title="跳到主要內容" tabindex="1" class="sr-only sr-only-focusable">跳到主要內容</a>
+            <div id="divFixTop">
+                <div id="divMenu" class="container">                    
+                    <div class="container">
+                        <nav class="navbar yamm navbar-right">
+                            <div class="container-fluid">
+                                <div class="navbar-header">
+                                    <button type="button" class="navbar-toggle collapsed" data-toggle="collapse" data-target="#navbar" aria-expanded="false" aria-controls="navbar">
+                                        <span class="sr-only">Toggle navigation</span>
+                                        <span class="icon-bar"></span>
+                                        <span class="icon-bar"></span>
+                                        <span class="icon-bar"></span>
+                                    </button>
+                                    <a class="navbar-brand" href="#">功能選單</a>
+                                </div>
+                                <div id="navbar" class="navbar-collapse collapse">
+                                    <a id="U" href="#U" accesskey="U" tabindex="1" style="float: left;" class="sr-only sr-only-focusable" title="上方功能區塊">:::</a>
+                                    <ul class="nav navbar-nav">
+                                        <li class="dropdown yamm-fw">
+                                            <a id="ctl00_lnkMenuItem1" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-expanded="false" href="wfrmSiteMap.aspx">網站導覽</a>
+                                        </li>
+                                        <li class="dropdown yamm-fw">
+                                            <a id="ctl00_lnkMenuItem2" title="另開新視窗，開啟「考選部首頁」" class="dropdown-toggle" data-toggle="dropdown" role="button" aria-expanded="false" href="https://wwwc.moex.gov.tw" target="_blank">回考選部首頁</a>
+                                        </li>                                        
+                                    </ul>
+                                </div>
+                                <!--/.nav-collapse -->
+                            </div>
+                            <!--/.container-fluid -->
+                        </nav>
+                    </div>
+                </div>                                                               
+            </div>
+            <div id="divHeader">
+                <div class="container">
+                    <div class="top-header">
+                        <div class="top-logo">
+                            <h1><img src="../images/logo_moex.png" class="img-responsive" alt="考選部-考畢試題查詢平臺" title="考選部-考畢試題查詢平臺" /></h1>
+                        </div>
+                        <div class="top-title">
+                            <span>考畢試題查詢平臺</span>
+                        </div>
+                    </div>
+                </div>
+            </div>            
+            <div id="divContent">
+                <div class="container">
+                    
+                        <a id="C" href="#C" accesskey="C" style="float: left;" class="sr-only sr-only-focusable" title="中央內容區塊">:::</a>
+                        <div id="divSubject">
+                            <div style="padding-left: 30px;">
+                                <h2 style="font-size: 140%; font-weight: bold; margin: 0px; padding-left: 5px; color: #0e8383; border-left: 5px solid #0e8383;">考畢試題查詢</h2>
+                            </div>
+                            
+<!-- AddToAny BEGIN -->
+<div style="display: table-cell; width: 140px; vertical-align: bottom; padding-bottom: 5px;">
+    <div class="a2a_kit a2a_kit_size_21 a2a_default_style">
+        
+        <a class="a2a_button_facebook" title="另開新視窗，分享至 Facebook"><img src="../../images/icon_facebook.png" border="0" alt="Facebook 臉書圖示"></a>
+        <a class="a2a_button_line" title="另開新視窗，分享至 Line"><img src="../../images/icon_line.png" border="0" alt="Line 圖示"></a>
+        <a class="a2a_button_twitter" title="另開新視窗，分享至 Twitter"><img src="../../images/icon_twitter.png" border="0" alt="Twitter 推特圖示"></a>
+        <a class="a2a_button_plurk" title="另開新視窗，分享至 Plurk"><img src="../../images/icon_plurk.png" border="0" alt="Plurk 噗浪圖示"></a>
+        <a title="友善列印" href="javascript:window.print();"><img src="../../images/icon_print.png" border="0" alt="列印圖示"></a>
+    </div>
+    <noscript>
+        <div style="text-align: right;">請按Ctrl+P即可列印.</div>
+    </noscript>
+    <script>
+        var a2a_config = a2a_config || {};
+        a2a_config.locale = "zh-TW";
+        a2a_config.prioritize = ["facebook", "line", "twitter", "google_plus", "linkedin", "plurk", "email", "print"];
+    </script>
+    <script src="https://static.addtoany.com/menu/page.js"></script>
+    <!-- AddToAny END -->
+</div>
+                        </div>
+                    
+                    <div class="div-content">                        
+                        
+
+            <div id="ctl00_holderContent_Panel1" onkeypress="javascript:return WebForm_FireDefaultButton(event, 'ctl00_holderContent_btnQuery')">
+	
+                <div>
+                    <div style="display: inline-block;">
+                        ◎ 本考畢試題檔案格式係以PDF文件製作，請確定您已安裝Adobe Reader（<a title="另開視窗，連結到Adobe" href="https://get.adobe.com/tw/reader/" target="_blank">下載安裝Adobe Reader</a>）。
+                    </div>
+                    <div style="display: inline-block;">
+                        ◎ 最新考試考畢試題因上載前有相關檢核作業程序，公布時間為當次考試全部筆試結束之次日上午10時。
+                    </div>
+                    <div style="display: inline-block;">                        
+                        ◎ <a href="/content/wfrmContent.aspx?menu_id=1189">考畢試題說明</a>&nbsp;│&nbsp;<a href="/content/wfrmContent.aspx?menu_id=242">考畢試題查閱管道</a>&nbsp;│&nbsp;文字檔格式轉換及語音朗讀簡易操作指引<a href="/content/文字檔格式轉換及語音朗讀簡易操作指引.pdf" target="_blank" title="另開視窗，連結到文字檔格式轉換及語音朗讀簡易操作指引（PDF檔）"><img src="/images/file_icon/pdf.png" alt="文字檔格式轉換及語音朗讀簡易操作指引（PDF檔）" style="vertical-align: middle;" /></a>&nbsp;<a href="/content/文字檔格式轉換及語音朗讀簡易操作指引.docx" target="_blank" title="另開視窗，連結到文字檔格式轉換及語音朗讀簡易操作指引（DOCX檔）"><img src="/images/file_icon/docx.png" alt="文字檔格式轉換及語音朗讀簡易操作指引（DOCX檔）" style="vertical-align: middle;" /></a>
+                        <input type="hidden" name="ctl00$holderContent$hidStatus" id="ctl00_holderContent_hidStatus" />
+                    </div>
+                    <br />
+                    <div class="query-block">
+                        <script type="text/javascript">
+//<![CDATA[
+Sys.WebForms.PageRequestManager._initialize('ctl00$holderContent$ScriptManager1', document.getElementById('aspnetForm'));
+Sys.WebForms.PageRequestManager.getInstance()._updateControls(['tctl00$holderContent$UpdatePanel1'], [], [], 90);
+	//]]>
+</script>
+
+                        <div id="ctl00_holderContent_UpdatePanel1">
+		
+                                <div style="display: inline-block;">
+                                    <label for='ctl00_holderContent_wUctlExamYearStart_ddlExamYear'>考試年度：</label>
+                                    <select name="ctl00$holderContent$wUctlExamYearStart$ddlExamYear" onchange="javascript:setTimeout('__doPostBack(\'ctl00$holderContent$wUctlExamYearStart$ddlExamYear\',\'\')', 0)" id="ctl00_holderContent_wUctlExamYearStart_ddlExamYear" title="考試年度(起)">
+			<option selected="selected" value="2026">115</option>
+			<option value="2025">114</option>
+			<option value="2024">113</option>
+			<option value="2023">112</option>
+			<option value="2022">111</option>
+			<option value="2021">110</option>
+			<option value="2020">109</option>
+			<option value="2019">108</option>
+			<option value="2018">107</option>
+			<option value="2017">106</option>
+			<option value="2016">105</option>
+			<option value="2015">104</option>
+			<option value="2014">103</option>
+			<option value="2013">102</option>
+			<option value="2012">101</option>
+			<option value="2011">100</option>
+			<option value="2010">99</option>
+			<option value="2009">98</option>
+			<option value="2008">97</option>
+			<option value="2007">96</option>
+			<option value="2006">95</option>
+			<option value="2005">94</option>
+			<option value="2004">93</option>
+			<option value="2003">92</option>
+			<option value="2002">91</option>
+			<option value="2001">90</option>
+			<option value="2000">89</option>
+			<option value="1999">88</option>
+			<option value="1998">87</option>
+			<option value="1997">86</option>
+			<option value="1996">85</option>
+			<option value="1995">84</option>
+			<option value="1994">83</option>
+			<option value="1993">82</option>
+			<option value="1992">81</option>
+
+		</select>
+
+                                    &nbsp;~&nbsp;<select name="ctl00$holderContent$wUctlExamYearEnd$ddlExamYear" onchange="javascript:setTimeout('__doPostBack(\'ctl00$holderContent$wUctlExamYearEnd$ddlExamYear\',\'\')', 0)" id="ctl00_holderContent_wUctlExamYearEnd_ddlExamYear" title="考試年度(迄)">
+			<option selected="selected" value="2026">115</option>
+			<option value="2025">114</option>
+			<option value="2024">113</option>
+			<option value="2023">112</option>
+			<option value="2022">111</option>
+			<option value="2021">110</option>
+			<option value="2020">109</option>
+			<option value="2019">108</option>
+			<option value="2018">107</option>
+			<option value="2017">106</option>
+			<option value="2016">105</option>
+			<option value="2015">104</option>
+			<option value="2014">103</option>
+			<option value="2013">102</option>
+			<option value="2012">101</option>
+			<option value="2011">100</option>
+			<option value="2010">99</option>
+			<option value="2009">98</option>
+			<option value="2008">97</option>
+			<option value="2007">96</option>
+			<option value="2006">95</option>
+			<option value="2005">94</option>
+			<option value="2004">93</option>
+			<option value="2003">92</option>
+			<option value="2002">91</option>
+			<option value="2001">90</option>
+			<option value="2000">89</option>
+			<option value="1999">88</option>
+			<option value="1998">87</option>
+			<option value="1997">86</option>
+			<option value="1996">85</option>
+			<option value="1995">84</option>
+			<option value="1994">83</option>
+			<option value="1993">82</option>
+			<option value="1992">81</option>
+
+		</select>
+
+                                    <input type="submit" name="ctl00$holderContent$btnYear" value="依考試年度設定考試簡稱" id="ctl00_holderContent_btnYear" class="btn_display_none" />
+                                </div>
+                                <div style="display: inline-block;">
+                                    
+                                </div>
+                                <div style="display: block;">
+                                    <label for='ctl00_holderContent_ddlExamCode'>考試簡稱：</label>&nbsp;<select name="ctl00$holderContent$ddlExamCode" id="ctl00_holderContent_ddlExamCode" style="width: 85%;">
+			<option value="">所有考試簡稱...</option>
+			<option value="115111">115年公務人員特種考試司法官考試（第二試）、115年專門職業及技術人員高等考試律師考試（第二試）</option>
+			<option value="115150">115年公務人員高等考試一級暨二級考試</option>
+			<option value="115140">115年公務人員特種考試外交領事人員及外交行政人員、國際經濟商務人員、民航人員、原住民族考試</option>
+			<option value="115130">115年專門職業及技術人員高等考試會計師、不動產估價師、專利師、民間之公證人、植物診療師考試</option>
+			<option value="115120">115年公務人員特種考試司法人員、法務部調查局調查人員、海岸巡防人員、未具擬任職務任用資格取得法官遴選資格考試</option>
+			<option value="115110">115年公務人員特種考試司法官考試（第一試）、115年專門職業及技術人員高等考試律師考試（第一試）</option>
+			<option value="115100">115年第二次專技人員高等考試營養師、護理師、社會工作師考試、115年專技人員高等考試心理師、法醫師、語言治療師、聽力師、牙體技術師、公共衛...</option>
+			<option value="115090">115年第二次專技人員高等考試醫師中醫師考試分階段考試（第一階段考試）、牙醫師藥師考試分階段考試、醫事檢驗師、醫事放射師、物理治療師考試、1...</option>
+			<option value="115080">115年公務人員高等考試三級考試暨普通考試</option>
+			<option value="115070">115年第二次專技人員高等考試醫師中醫師考試分階段考試（第二階段考試）</option>
+			<option value="115060">115年公務人員特種考試警察人員、一般警察人員、國家安全情報人員、移民行政人員考試</option>
+			<option value="115050">115年專技人員高等考試大地工程技師考試分階段考試(第一階段考試)、驗船師、第一次食品技師考試、高等暨普通考試消防設備人員考試、普通考試地政...</option>
+			<option value="115040">115年公務人員特種考試關務人員、身心障礙人員、國軍上校以上軍官轉任公務人員考試</option>
+			<option value="115030">115年第一次專技人員高等考試營養師、護理師、社會工作師考試</option>
+			<option value="115020">115年第一次專技人員高等考試醫師牙醫師中醫師藥師考試分階段考試、醫事檢驗師、醫事放射師、物理治療師考試</option>
+			<option value="115010">115年公務人員初等考試</option>
+
+		</select>
+                                </div>
+                            
+	</div>
+                        <div id="ctl00_holderContent_divSearchSimple" style="text-align: right;">
+                            <input type="submit" name="ctl00$holderContent$btnSearch" value="查詢" id="ctl00_holderContent_btnSearch" class="btn-search" />
+                            <input type="submit" name="ctl00$holderContent$ibtnFull" value="切換至進階查詢" id="ctl00_holderContent_ibtnFull" class="btn-search" />
+                            
+                            <input type="submit" name="ctl00$holderContent$btnFull" value="切換至進階查詢" id="ctl00_holderContent_btnFull" class="btn_display_none_inline" />
+                        </div>
+                        
+                        
+                        
+                    </div>
+                </div>
+                <hr />
+                
+                <span id="ctl00_holderContent_lblStatistics"></span><br />
+                <div>
+                    
+                    <table id="ctl00_holderContent_tblExamQand" class="ULQandA" cellspacing="0" cellpadding="0" border="0" style="border-collapse:collapse;">
+
+	</table>
+                </div>
+            
+</div>
+       
+
+                    </div>
+                </div>
+            </div>
+            <div id="divPageBottom">
+                <div class="container">
+                    <div style="padding: 0 45px; position: relative;">
+                        <div class="information">
+                            本網站資料，歡迎朋友連結使用。但引用時，請註明資料來源並請確保資料之完整（包括本項宣示在內），均不得任意增刪<br />
+                            考選部 地址：116203臺北市文山區試院路1-1號 (<a id="ctl00_lnkMap" title="另開視窗，連結到考選部所在位置" href="http://wwwc.moex.gov.tw/main/content/wfrmContent.aspx?menu_id=37" target="_blank">所在位置</a>），
+                            總機：(02)2236-9188（<a id="ctl00_HyperLink1" title="另開視窗，連結到考選部聯絡方式" href="http://wwwc.moex.gov.tw/main/content/wfrmContent.aspx?menu_id=40" target="_blank">聯絡方式</a>）<br />
+                            2018 Ministry of Examination R.O.C.(Taiwan) All rights reserved.<br />
+                            建議最佳解析度為1024*768或以上，並使用支援TLS 1.2(含)以上版本瀏覽器瀏覽
+                        </div>
+                        <div class="information_image">
+                            <a href="https://accessibility.moda.gov.tw/Applications/Detail?category=20251001155311" title="另開視窗，連結到通過AA等級無障礙網頁檢測" target="_blank" style="display: inline-block;">
+                                <img src="../images/aa.jpg" style="height: 40px;" alt="通過AA檢測等級無障礙網頁檢測" /></a>
+                        </div>                        
+                    </div>
+                </div>
+            </div>
+        </div>
+    
+
+<script type="text/javascript">
+//<![CDATA[
+Sys.Application.initialize();
+//]]>
+</script>
+</form>
+</body>
+</html>

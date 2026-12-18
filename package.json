@@ -1,0 +1,36 @@
+{
+  "name": "moex-exam-bank-extension",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "國考刷題神器 — 完全去伺服器化之考選部歷屆試題本機篩選、題型嗅探與歸檔 Chrome 擴充套件 (Manifest V3)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && vite build --config vite.config.content.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "fflate": "^0.8.2",
+    "idb": "^8.0.2",
+    "lucide-react": "^0.487.0",
+    "pdfjs-dist": "^5.1.91",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.3",
+    "@types/chrome": "^0.0.314",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "fake-indexeddb": "^6.0.0",
+    "jsdom": "^26.1.0",
+    "tailwindcss": "^4.1.3",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.6",
+    "vitest": "^3.1.1"
+  }
+}

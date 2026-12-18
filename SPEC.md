@@ -6,7 +6,7 @@
 
 搜尋、更新檢查與下載需要網路；已有資料的篩選、命名預覽及檔案整理可離線執行。不得宣稱爬蟲可完全離線運作。
 
-MVP 採 Python 3.10+、Streamlit 本機介面，預設僅監聽 localhost，檔案儲存於執行工具的電腦。遠端多人 Web 部署、OCR、題目全文結構化、申論解答生成與真正 HTTP Range 位元續傳不在 MVP 範圍。未來遠端部署須另定權限、配額及 ZIP／瀏覽器匯出流程。
+本工具為**完全去伺服器化之 Chrome 擴充套件（Manifest V3，支援 Chrome / Edge / Brave）**，採 TypeScript + React + Vite 建置，點擊工具列圖示或考選部官網快捷按鈕開啟獨立全頁工作台分頁（`app.html`）。所有查詢與 PDF 下載皆由本機瀏覽器直連考選部，主模式透過 File System Access API 靜默寫入使用者授權之本機資料夾並以 IndexedDB 維護 manifest（另提供免授權資料夾之 `fflate` ZIP 打包匯出備援）。OCR、題目全文結構化、申論解答生成與真正 HTTP Range 位元續傳不在本版本範圍。
 
 本文件定義使用者行為與驗收標準；AGENT.md 定義實作約束。變更共同契約時必須同步更新兩份文件；若發現矛盾，先修正契約，不自行猜測。
 

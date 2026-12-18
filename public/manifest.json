@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "國考刷題神器 — 考選部歷屆試題本機整理工具",
+  "short_name": "國考刷題神器",
+  "version": "2.0.0",
+  "description": "完全免伺服器、直連考選部！一鍵篩選歷屆試題與測驗答案，自動題型嗅探、試卷去重並依自訂資料夾結構直寫本機硬碟。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "開啟國考刷題神器工作台",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "permissions": [
+    "declarativeNetRequest",
+    "cookies",
+    "downloads",
+    "storage"
+  ],
+  "host_permissions": [
+    "https://wwwq.moex.gov.tw/*",
+    "https://www.moex.gov.tw/*"
+  ],
+  "declarative_net_request": {
+    "rule_resources": [
+      {
+        "id": "moex_headers",
+        "enabled": true,
+        "path": "rules.json"
+      }
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://wwwq.moex.gov.tw/exam/wFrmExamQandASearch.aspx*"
+      ],
+      "js": ["moex-inject.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}
