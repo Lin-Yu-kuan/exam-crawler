@@ -24,27 +24,29 @@
 
 ## 安裝與使用方式（Chrome / Edge / Brave）
 
-### 1. 建置擴充套件
+### 一般考生快速安裝（推薦｜免安裝 Node.js、免指令）
 
-需安裝 Node.js 20+：
+1. 前往 [GitHub Releases 最新發行版](https://github.com/Lin-Yu-kuan/exam-crawler/releases/latest)，下載最新的擴充套件壓縮檔（`moex-exam-bank-extension-v*.zip`）。
+2. 將下載的 ZIP 檔案**解壓縮**到電腦中的任意固定資料夾（例如 `D:\國考刷題神器`，之後請勿刪除該資料夾）。
+3. 開啟 Chrome 的 `chrome://extensions/`（或 Edge 的 `edge://extensions/`、Brave 的 `brave://extensions/`）。
+4. 開啟右上角的 **「開發人員模式」**。
+5. 點擊 **「載入未封裝項目」**，選取剛剛解壓縮出來的資料夾（內含 `manifest.json`）。
+6. 點擊瀏覽器右上角工具列的 **國考刷題神器** 圖示，即可開啟全頁工作台！
+
+### 開發者自行建置（從原始碼）
+
+若需修改程式碼或自行編譯，需先安裝 Node.js 20+：
 
 ```powershell
 npm install
 npm run build
 ```
 
-建置完成後，所有擴充套件檔案皆輸出至 `dist/` 目錄。
-
-### 2. 載入至瀏覽器
-
-1. 開啟 Chrome 的 `chrome://extensions/`（或 Edge 的 `edge://extensions/`）。
-2. 開啟右上角的 **「開發人員模式」**。
-3. 點擊 **「載入未封裝項目」**，選取專案內的 `dist` 資料夾。
-4. 點擊瀏覽器右上角工具列的 **國考刷題神器** 圖示，即可開啟全頁工作台！
+建置完成後，所有擴充套件檔案皆輸出至 `dist/` 目錄，再透過上述「載入未封裝項目」選取 `dist` 資料夾即可。
 
 ---
 
-## 開發與測試指令
+## 開發、測試與發布
 
 ```powershell
 # 型別檢查
@@ -55,6 +57,15 @@ npm test
 
 # 生產建置（輸出至 dist/）
 npm run build
+```
+
+### 自動建置與發布（GitHub Actions）
+
+本專案已設定 [`.github/workflows/release.yml`](.github/workflows/release.yml)，於推送版本標籤（例如 `v2.0.0`，須與 `package.json` 及 `public/manifest.json` 的版號一致）或於 GitHub Actions 手動觸發時，自動執行型別檢查、單元測試、建置並將 ZIP 發布至 GitHub Releases：
+
+```powershell
+git tag v2.0.0
+git push origin v2.0.0
 ```
 
 ---

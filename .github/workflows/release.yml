@@ -1,0 +1,110 @@
+name: Build and Release Chrome Extension
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (留空則自動使用 package.json 的 v<version>)'
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Resolve and validate version
+        id: version
+        run: |
+          PKG_VERSION=$(node -p "require('./package.json').version")
+          MANIFEST_VERSION=$(node -p "require('./public/manifest.json').version")
+
+          if [ "$PKG_VERSION" != "$MANIFEST_VERSION" ]; then
+            echo "::error::package.json version ($PKG_VERSION) does not match public/manifest.json version ($MANIFEST_VERSION)"
+            exit 1
+          fi
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${PKG_VERSION}"
+          fi
+
+          EXPECTED_TAG="v${PKG_VERSION}"
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::Release tag ($TAG) must match package.json version ($EXPECTED_TAG)"
+            exit 1
+          fi
+
+          ZIP_NAME="moex-exam-bank-extension-${TAG}.zip"
+          echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+
+      - name: Run typecheck
+        run: npm run typecheck
+
+      - name: Run tests
+        run: npm test
+
+      - name: Build extension
+        run: npm run build
+
+      - name: Package extension ZIP
+        run: |
+          test -f dist/manifest.json
+          (cd dist && zip -r "../${{ steps.version.outputs.zip_name }}" .)
+          ls -lh "${{ steps.version.outputs.zip_name }}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: moex-exam-bank-extension-${{ steps.version.outputs.tag }}
+          path: ${{ steps.version.outputs.zip_name }}
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.version.outputs.tag }}
+          ZIP_NAME: ${{ steps.version.outputs.zip_name }}
+        run: |
+          cat << 'EOF' > release-notes.md
+          ## 快速安裝方式（免安裝 Node.js、免輸入指令）
+
+          1. 下載下方附件 `ZIP` 檔案（`moex-exam-bank-extension-*.zip`）。
+          2. 將 ZIP **解壓縮**至任意固定資料夾（例如 `D:\國考刷題神器`，後續請保留該資料夾）。
+          3. 開啟 Chrome 的 `chrome://extensions/`（或 Edge 的 `edge://extensions/`、Brave 的 `brave://extensions/`）。
+          4. 開啟右上角的 **「開發人員模式」**。
+          5. 點擊 **「載入未封裝項目」**，選取解壓縮後的資料夾（內含 `manifest.json`）。
+          6. 點擊瀏覽器工具列的 **國考刷題神器** 圖示即可開始使用！
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP_NAME" --clobber
+          else
+            gh release create "$TAG" "$ZIP_NAME" \
+              --target "${{ github.sha }}" \
+              --title "國考刷題神器 ${TAG}" \
+              --notes-file release-notes.md \
+              --generate-notes
+          fi
